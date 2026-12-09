@@ -1,7 +1,7 @@
 {
-  "state": "partial",
-  "since": "2026-12-08T13:42:08Z",
-  "checked_at": "2026-12-09T04:00:11Z",
+  "state": "operational",
+  "since": "2026-12-09T04:02:15Z",
+  "checked_at": "2026-12-09T04:02:15Z",
   "services": [
     {
       "id": "soms",
@@ -26,7 +26,7 @@
     {
       "id": "hr",
       "name": "HR",
-      "ok": false
+      "ok": true
     },
     {
       "id": "call",
@@ -57,7 +57,7 @@
   "_monitor": {
     "incident_issue": 23,
     "incident_last_notice": "2026-12-09T03:21:07Z",
-    "ok_streak": 0,
+    "ok_streak": 1,
     "cert_issue": null,
     "cert_last_notice": "",
     "backup_issue": null,
