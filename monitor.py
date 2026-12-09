@@ -64,7 +64,8 @@ SERVICES = [
         ("https://finance.klc.lk/", 200, "<title>KLC SOMS</title>"),
         ("https://finance-api.klc.lk/api/v1/zz-status-probe", 404, '"message":"Cannot GET /api/v1/zz-status-probe"')]},
     {"id": "hr", "name": "HR", "checks": [
-        ("https://hr.klc.lk/", 200, "<title>KLC HR Portal</title>"),
+        ("https://hr.klc.lk/", 200, "<title>Careers at KLC | hr.klc.lk</title>"),  # public careers site (12-09)
+        ("https://hr.klc.lk/dashboard", 200, "<title>KLC HR Portal</title>"),     # staff HR system
         ("https://hr-api.klc.lk/api/zz-status-probe", 404, '"message":"Cannot GET /api/zz-status-probe"')]},
     {"id": "call", "name": "Call Centre", "checks": [
         ("https://call.klc.lk/", 200, "<title>KLC &amp; CC Communication</title>"),
