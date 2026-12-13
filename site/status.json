@@ -55,9 +55,9 @@
     }
   ],
   "_monitor": {
-    "incident_issue": 24,
-    "incident_last_notice": "2026-12-13T09:21:08Z",
-    "ok_streak": 1,
+    "incident_issue": null,
+    "incident_last_notice": "",
+    "ok_streak": 0,
     "cert_issue": null,
     "cert_last_notice": "",
     "backup_issue": null,
