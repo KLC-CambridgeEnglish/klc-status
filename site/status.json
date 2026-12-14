@@ -1,7 +1,7 @@
 {
   "state": "operational",
   "since": "2026-12-13T23:42:09Z",
-  "checked_at": "2026-12-13T23:42:09Z",
+  "checked_at": "2026-12-14T00:00:13Z",
   "services": [
     {
       "id": "soms",
@@ -55,9 +55,9 @@
     }
   ],
   "_monitor": {
-    "incident_issue": 26,
-    "incident_last_notice": "2026-12-13T23:23:05Z",
-    "ok_streak": 1,
+    "incident_issue": null,
+    "incident_last_notice": "",
+    "ok_streak": 0,
     "cert_issue": null,
     "cert_last_notice": "",
     "backup_issue": null,
