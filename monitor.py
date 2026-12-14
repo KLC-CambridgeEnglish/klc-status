@@ -196,6 +196,55 @@ def needs_second_opinion(any_down, klc_answered, control_ok):
     return bool(any_down) and (not klc_answered or not control_ok)
 
 
+# Third opinion (2026-12-14, issues #25 and #26): both GitHub runners are in the same cloud, so a broken road from that
+# cloud to the server reached both of them, while the server kept serving everyone else. When the second runner ALSO
+# gets no answer from any KLC address, ask check-host.net's machines in other countries (outside GitHub's cloud). If
+# most of them reach KLC, KLC is up and nothing is recorded. If check-host cannot be asked, the alert goes out as before.
+THIRD_OPINION_URLS = ["https://soms.klc.lk/login", "https://www.klc.lk/"]
+THIRD_OPINION_NODES = 4
+THIRD_OPINION_API = "https://check-host.net"
+
+
+def _json_get(url, timeout=20):
+    req = urllib.request.Request(url, headers={"Accept": "application/json", "User-Agent": USER_AGENT})
+    with urllib.request.urlopen(req, timeout=timeout) as res:
+        return json.loads(res.read().decode("utf-8", "replace"))
+
+
+def third_opinion(urls=None, get=_json_get, wait=time.sleep):
+    """Ask check-host.net's machines to open each KLC address. Returns (reached, asked, detail): how many of their
+    answers were a working page (HTTP 2xx/3xx), out of how many came back. (0, 0, why) when it could not be asked."""
+    reached = asked = 0
+    try:
+        ids = [get(f"{THIRD_OPINION_API}/check-http?host={u}&max_nodes={THIRD_OPINION_NODES}")["request_id"]
+               for u in (urls or THIRD_OPINION_URLS)]
+        results = {}
+        for _ in range(6):                      # the machines answer within a few seconds; give them up to ~30 s
+            wait(5)
+            results = {i: get(f"{THIRD_OPINION_API}/check-result/{i}") for i in ids}
+            if all(r and all(v is not None for v in r.values()) for r in results.values()):
+                break
+        for r in results.values():
+            for v in (r or {}).values():
+                if not v or not isinstance(v, list) or not v[0]:
+                    continue
+                first = v[0]
+                if not isinstance(first, list):
+                    continue
+                asked += 1
+                code = str(first[3]) if len(first) > 3 else ""
+                if first[0] == 1 and code[:1] in ("2", "3"):
+                    reached += 1
+    except Exception as e:  # noqa: BLE001 - any failure here only means "no third opinion"
+        return 0, 0, f"check-host.net could not be asked ({e.__class__.__name__})"
+    return reached, asked, f"{reached} of {asked} check-host.net answers from other countries reached KLC"
+
+
+def third_opinion_says_up(reached, asked):
+    """KLC counts as up when at least 2 answers came back and most of them reached it."""
+    return asked >= 2 and reached * 2 > asked
+
+
 def set_outputs(**values):
     """Hand values to the workflow (later steps and jobs read them). Does nothing outside GitHub Actions."""
     out = os.environ.get("GITHUB_OUTPUT")
@@ -392,6 +441,14 @@ def main():
     if down and not control_ok:
         print(f"::warning::The monitor's own network looks broken ({cache[CONTROL][1]}); nothing recorded this run.")
         return 0
+    if second_opinion and down and not klc_answered:
+        reached, asked, detail = third_opinion()
+        print(f"Third opinion: {detail}.")
+        if third_opinion_says_up(reached, asked):
+            print("::notice::Neither GitHub runner could reach KLC, but machines in other countries can: the problem is "
+                  "on the road between GitHub's cloud and the server, not KLC. Nothing is recorded and no alert is sent.")
+            set_outputs(written="false", deploy="false", third_opinion="up")
+            return 0
     if second_opinion:
         print("Second opinion: " + ("this runner also sees a problem; it is recorded." if down else
                                     "everything answers from here, so KLC is fine. What the first runner saw was on "

@@ -63,7 +63,7 @@ class Rule(unittest.TestCase):
 class Runs(unittest.TestCase):
     """main() end to end with every network and GitHub call faked."""
 
-    def run_main(self, klc, control=UP, env=None, overrides=None, prev=None):
+    def run_main(self, klc, control=UP, env=None, overrides=None, prev=None, third=(0, 0, "check-host.net could not be asked (test)")):
         """klc: what every KLC check gets back; overrides: {url: result} for single checks;
         prev: the status.json left by the run before (none = a first run ever)."""
         tmp = tempfile.mkdtemp()
@@ -110,7 +110,8 @@ class Runs(unittest.TestCase):
                 mock.patch.object(monitor, "open_issue_numbers", return_value=[]), \
                 mock.patch.object(monitor, "comment", return_value=True), \
                 mock.patch.object(monitor, "close", return_value=True), \
-                mock.patch.object(monitor, "ensure_label", return_value=True):
+                mock.patch.object(monitor, "ensure_label", return_value=True), \
+                mock.patch.object(monitor, "third_opinion", return_value=third):
             self.assertEqual(monitor.main(), 0)
         doc = None
         if os.path.exists(status_file):
@@ -219,6 +220,52 @@ class Runs(unittest.TestCase):
         doc, out = self.run_main(UP, env={"SECOND_OPINION": "true", "TEST_SECOND_OPINION": "true"}, prev=prev)
         self.assertEqual((out["written"], out["deploy"]), ("true", "true"))
         self.assertEqual(doc["state"], "operational")
+
+    # --- third opinion (issues #25/#26): both GitHub runners cut off, machines in other countries reach KLC --------
+    def test_second_runner_cut_off_but_other_countries_reach_klc_records_nothing(self):
+        doc, out = self.run_main(NO_ANSWER, env={"SECOND_OPINION": "true"}, third=(7, 8, "7 of 8"))
+        self.assertIsNone(doc)
+        self.assertEqual(self.issues, [])
+        self.assertEqual((out["written"], out["deploy"], out["third_opinion"]), ("false", "false", "up"))
+
+    def test_second_runner_cut_off_and_other_countries_cut_off_too_alerts(self):
+        doc, _ = self.run_main(NO_ANSWER, env={"SECOND_OPINION": "true"}, third=(0, 8, "0 of 8"))
+        self.assertEqual(doc["state"], "outage")
+        self.assertEqual(len(self.issues), 1)
+
+    def test_no_third_opinion_available_still_alerts(self):
+        doc, _ = self.run_main(NO_ANSWER, env={"SECOND_OPINION": "true"})
+        self.assertEqual(doc["state"], "outage")
+        self.assertEqual(len(self.issues), 1)
+
+
+class ThirdOpinion(unittest.TestCase):
+    """third_opinion() reads check-host.net's answers (faked here: no network)."""
+
+    def fake(self, node_answers):
+        def get(url, timeout=20):
+            if "/check-http?" in url:
+                return {"ok": 1, "request_id": "r" + str(len(url))}
+            return node_answers
+        return get
+
+    def test_counts_working_pages(self):
+        answers = {"a": [[1, 0.5, "OK", "200", "72.62.74.240"]], "b": [[1, 0.6, "Moved", "302", "x"]],
+                   "c": [[0, 20, "Connection timed out", None, None]], "d": [[1, 0.4, "Bad Gateway", "502", "x"]]}
+        reached, asked, _ = monitor.third_opinion(["https://a/"], get=self.fake(answers), wait=lambda s: None)
+        self.assertEqual((reached, asked), (2, 4))
+        self.assertFalse(monitor.third_opinion_says_up(2, 4))
+        self.assertTrue(monitor.third_opinion_says_up(3, 4))
+
+    def test_unanswered_nodes_are_not_counted(self):
+        reached, asked, _ = monitor.third_opinion(["https://a/"], get=self.fake({"a": None, "b": [[1, 1, "OK", "200", "x"]]}), wait=lambda s: None)
+        self.assertEqual((reached, asked), (1, 1))
+        self.assertFalse(monitor.third_opinion_says_up(1, 1))   # one machine is not enough
+
+    def test_a_broken_service_is_no_opinion(self):
+        def boom(url, timeout=20):
+            raise OSError("down")
+        self.assertEqual(monitor.third_opinion(["https://a/"], get=boom, wait=lambda s: None)[:2], (0, 0))
 
 
 if __name__ == "__main__":
