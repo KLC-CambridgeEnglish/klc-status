@@ -18,6 +18,14 @@ What it does each run (standard library only):
      RESTART_SERVICE on an allow-listed production service (never the database, Dokploy or Traefik). An automatic
      approval ("Automatic") is carried out only while this run's own inside check of that service still fails.
      The outcome is written back on the action row.
+  3. (2026-12-24) Keeps the disk from filling up: when the disk is 85% full or more — or 75% or more in the half hour
+     before the 02:30 nightly backup, which needs about 11% of the disk while it runs — it clears old Docker build
+     files (`docker builder prune -f`: copies left over from earlier app updates; nothing in use) and unused image
+     layers without a name. Never while Dokploy is building or waiting to build an app; at most once every 6 hours.
+     Also carries out CLEAN_DISK actions the live Hub approved. Each clean-up is written into the snapshot
+     ("housekeeping") and the Hub records it as an incident.
+  4. (2026-12-24) Reports the last nightly backup's result (finished at, errors, uploaded to Google Drive) for the
+     Hub's morning summary.
 No secrets, no names, no message contents are collected.
 """
 import datetime as dt
@@ -59,6 +67,13 @@ SYSTEMS = {
                  ["klc-soms-teach-frontend-c85qov", "klc-soms-teach-api-sglct8-jevpid"]),
 }
 RESTARTABLE = sorted({s for _, svcs in SYSTEMS.values() for s in svcs})
+
+# Disk housekeeping (2026-12-24)
+CLEAN_AT_PCT = 85            # any time
+CLEAN_BEFORE_BACKUP_PCT = 75  # 20:30-20:59 UTC = 02:00-02:29 Sri Lanka, before the 21:00 UTC backup
+CLEAN_COOLDOWN_HOURS = 6
+APPROVED_CLEAN_MAX_WAIT_HOURS = 2
+STATE_FILE = "/opt/klc-watch/state/housekeeping.json"
 
 
 def sh(cmd, timeout=60, stdin=None):
@@ -187,6 +202,135 @@ def run_actions(container, inside):
     return done
 
 
+def disk_usage():
+    """(used %, free bytes) of the root disk."""
+    _, df, _ = sh(["df", "-P", "-B1", "/"])
+    parts = df.splitlines()[1].split() if len(df.splitlines()) > 1 else []
+    if len(parts) < 5:
+        return None, None
+    return int(parts[4].rstrip("%")), int(parts[3])
+
+
+def dokploy_busy():
+    """True while Dokploy builds or has an app waiting to build (pruning then could break that build), or when unsure."""
+    _, out, _ = sh(["docker", "ps", "-q", "-f", "name=dokploy-redis"])
+    rc = out.split()[0] if out.split() else None
+    if not rc:
+        return True
+    total = 0
+    for lst in ("active", "wait"):
+        code, n, _ = sh(["docker", "exec", rc, "redis-cli", "LLEN", f"bull:deployments:{lst}"])
+        if code != 0 or not n.strip().isdigit():
+            return True
+        total += int(n.strip())
+    return total > 0
+
+
+def load_state():
+    try:
+        return json.load(open(STATE_FILE))
+    except Exception:
+        return {}
+
+
+def save_state(state):
+    import os
+    os.makedirs(os.path.dirname(STATE_FILE), exist_ok=True)
+    with open(STATE_FILE, "w") as f:
+        json.dump(state, f)
+
+
+def clean_disk():
+    """Clears old build files and nameless unused image layers. Returns (ok, before %, after %, freed MB, error)."""
+    before, free_before = disk_usage()
+    errors = []
+    for cmd in (["docker", "builder", "prune", "-f"], ["docker", "image", "prune", "-f"]):
+        try:
+            code, _, err = sh(cmd, timeout=300)
+            if code != 0:
+                errors.append(f"{' '.join(cmd[:3])}: {err.strip()[-200:]}")
+        except subprocess.TimeoutExpired:
+            errors.append(f"{' '.join(cmd[:3])}: took longer than 5 minutes")
+    after, free_after = disk_usage()
+    freed = max(0, (free_after or 0) - (free_before or 0)) // (1024 * 1024)
+    return (not errors), before, after, freed, "; ".join(errors) or None
+
+
+def housekeeping(t, disk_pct):
+    """The automatic clean-up when the disk is too full. Returns what was done (for the snapshot) or None."""
+    if disk_pct is None:
+        return None
+    before_backup = t.hour == 20 and t.minute >= 30
+    if disk_pct >= CLEAN_AT_PCT:
+        reason = f"The server's disk reached {disk_pct}% full (the automatic clean-up starts at {CLEAN_AT_PCT}%)."
+    elif before_backup and disk_pct >= CLEAN_BEFORE_BACKUP_PCT:
+        reason = (f"Half an hour before the 2:30 am backup the disk was {disk_pct}% full; the backup needs about 11% more "
+                  f"while it runs, so the server made room first (it does this above {CLEAN_BEFORE_BACKUP_PCT}%).")
+    else:
+        return None
+    state = load_state()
+    last = state.get("last_clean_at")
+    if last and (t - dt.datetime.fromisoformat(last.replace("Z", "+00:00"))).total_seconds() < CLEAN_COOLDOWN_HOURS * 3600:
+        return None
+    if dokploy_busy():
+        return {"trigger": "AUTO", "status": "SKIPPED", "reason": reason, "before_pct": disk_pct,
+                "note": "An app update is building or waiting; tried again in 5 minutes."}
+    ok, before, after, freed, error = clean_disk()
+    state["last_clean_at"] = iso(t)
+    save_state(state)
+    return {"trigger": "AUTO", "status": "DONE" if ok or freed > 0 else "FAILED", "reason": reason,
+            "before_pct": before, "after_pct": after, "freed_mb": freed, "error": error}
+
+
+def run_clean_actions(container, t):
+    """CLEAN_DISK actions the live Hub approved (by the agent at >= 80%, or by an administrator)."""
+    rc, out, _ = psql(LIVE_DB, """SELECT id || '|' || extract(epoch from (now() - coalesce(decided_at, created_at)))::int
+        FROM mkt.system_incident_action WHERE status = 'APPROVED' AND kind = 'CLEAN_DISK' ORDER BY created_at LIMIT 1;""", container)
+    if rc != 0 or not out.strip():
+        return None
+    aid, age = (out.strip().split("|") + ["0"])[:2]
+    if not re.fullmatch(r"[0-9a-f-]{36}", aid):
+        return None
+    if dokploy_busy():
+        if int(age or 0) > APPROVED_CLEAN_MAX_WAIT_HOURS * 3600:
+            psql(LIVE_DB, f"UPDATE mkt.system_incident_action SET status = 'EXPIRED', done_at = now(), result = "
+                          f"{sql_text('Not done: app updates kept building for 2 hours. Ask for it again if the disk is still full.')} WHERE id = '{aid}';", container)
+        return None
+    psql(LIVE_DB, f"UPDATE mkt.system_incident_action SET status = 'RUNNING' WHERE id = '{aid}';", container)
+    ok, before, after, freed, error = clean_disk()
+    state = load_state()
+    state["last_clean_at"] = iso(t)
+    save_state(state)
+    result = (f"Cleared {round(freed / 1024, 1)} GB of old build files; the disk went from {before}% to {after}% full."
+              + (f" Some of it failed: {error}" if error else ""))
+    status = "DONE" if ok or freed > 0 else "FAILED"
+    psql(LIVE_DB, f"UPDATE mkt.system_incident_action SET status = '{status}', done_at = now(), result = {sql_text(result)} WHERE id = '{aid}';", container)
+    return {"trigger": "ACTION", "action": aid, "status": status, "before_pct": before, "after_pct": after, "freed_mb": freed, "error": error}
+
+
+def backup_status():
+    """The last nightly backup (klc-backup.service): when it finished, errors, size, whether it reached Google Drive."""
+    rc, out, _ = sh(["journalctl", "-u", "klc-backup.service", "--since", "-3 days", "--no-pager", "-o", "short-iso"], timeout=30)
+    if rc != 0:
+        return None
+    lines = out.splitlines()
+    fin = [l for l in lines if " finished: errors=" in l]
+    running = sh(["systemctl", "is-active", "klc-backup.service"])[1].strip() == "active"
+    if not fin:
+        return {"running": running, "finished_at": None}
+    last = fin[-1]
+    m = re.search(r"finished: errors=(\d+) size=(\d+)MB disk_free=(\d+)%", last)
+    pid = re.search(r"\[(\d+)\]:", last)
+    uploaded = any("ok uploaded to" in l and pid and f"[{pid.group(1)}]:" in l for l in lines)
+    when = last.split()[0]
+    try:
+        finished = iso(dt.datetime.fromisoformat(when.replace("+0000", "+00:00")).astimezone(dt.timezone.utc))
+    except ValueError:
+        finished = None
+    return {"running": running, "finished_at": finished, "errors": int(m.group(1)) if m else None,
+            "size_mb": int(m.group(2)) if m else None, "disk_free_pct": int(m.group(3)) if m else None, "uploaded": uploaded}
+
+
 def main():
     container = db_container()
     if not container:
@@ -200,6 +344,18 @@ def main():
             "inside": {sid: [{k: v for k, v in c.items() if k not in ("expected_text",)} for c in res] for sid, res in inside.items()},
             "inside_failing": sorted(sid for sid, res in inside.items() if not all(c["ok"] for c in res))}
     snap["actions"] = run_actions(container, inside)
+    try:
+        hk = run_clean_actions(container, t) or housekeeping(t, snap["machine"].get("disk_used_pct"))
+        if hk:
+            snap["housekeeping"] = hk
+            if hk.get("after_pct") is not None:
+                snap["machine"]["disk_used_pct"] = hk["after_pct"]
+    except Exception as e:  # never lose the snapshot over housekeeping
+        print(f"housekeeping: {e}", file=sys.stderr)
+    try:
+        snap["backup"] = backup_status()
+    except Exception as e:
+        print(f"backup status: {e}", file=sys.stderr)
     data = json.dumps(snap, separators=(",", ":"))
     for db in (LIVE_DB, TEST_DB):
         rc, _, err = psql(db, f"INSERT INTO mkt.system_snapshot (at, data) VALUES ('{iso(t)}', {sql_text(data)}::jsonb);"
