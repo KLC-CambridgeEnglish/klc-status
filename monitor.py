@@ -86,6 +86,10 @@ SERVICES = [
         # when it reaches its own database). Security audit S9, 2026-10-31.
         ("https://teachers.cambridgecouncil.lk/", 200, "Cambridge Council</title>"),
         ("https://teachers.cambridgecouncil.lk/api/health", 200, '"db":true')]},
+    {"id": "whatsapp", "name": "Daily WhatsApp message (News Competition)", "checks": [
+        # OK or PROBLEM only (no reason, name or number). PROBLEM = the WhatsApp link has been down for 10 minutes, or
+        # today's message failed, is late or reached nobody. The reason: SOMS > Competitions > News Competition. 2026-12-26.
+        ("https://api.klc.lk/news-quiz/public/message-health", 200, '"state":"OK"')]},
 ]
 # A site outside KLC: if this also fails, the problem is the runner's own network, not KLC.
 CONTROL = ("https://www.githubstatus.com/", 200, "GitHub")
