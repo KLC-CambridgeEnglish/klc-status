@@ -1,7 +1,7 @@
 {
   "state": "partial",
   "since": "2026-12-26T23:00:20Z",
-  "checked_at": "2026-12-27T11:00:17Z",
+  "checked_at": "2026-12-27T12:00:17Z",
   "services": [
     {
       "id": "soms",
@@ -61,7 +61,7 @@
   ],
   "_monitor": {
     "incident_issue": 32,
-    "incident_last_notice": "2026-12-27T11:00:17Z",
+    "incident_last_notice": "2026-12-27T12:00:17Z",
     "ok_streak": 0,
     "cert_issue": null,
     "cert_last_notice": "",
