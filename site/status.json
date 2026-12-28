@@ -1,7 +1,7 @@
 {
-  "state": "partial",
-  "since": "2026-12-27T23:00:17Z",
-  "checked_at": "2026-12-28T02:00:13Z",
+  "state": "operational",
+  "since": "2026-12-28T02:11:25Z",
+  "checked_at": "2026-12-28T02:11:25Z",
   "services": [
     {
       "id": "soms",
@@ -56,13 +56,13 @@
     {
       "id": "whatsapp",
       "name": "Daily WhatsApp message (News Competition)",
-      "ok": false
+      "ok": true
     }
   ],
   "_monitor": {
     "incident_issue": 33,
     "incident_last_notice": "2026-12-28T01:21:14Z",
-    "ok_streak": 0,
+    "ok_streak": 1,
     "cert_issue": null,
     "cert_last_notice": "",
     "backup_issue": null,
