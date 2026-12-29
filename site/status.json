@@ -1,7 +1,7 @@
 {
   "state": "operational",
   "since": "2026-12-28T02:11:25Z",
-  "checked_at": "2026-12-29T00:00:16Z",
+  "checked_at": "2026-12-29T01:00:17Z",
   "services": [
     {
       "id": "soms",
